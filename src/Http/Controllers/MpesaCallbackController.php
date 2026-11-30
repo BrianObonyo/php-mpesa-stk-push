@@ -2,18 +2,44 @@
 
 declare(strict_types=1);
 
-namespace App\\Http\\Controllers;
+namespace App\Http\Controllers;
 
-use App\\Support\\JsonResponse;
+use App\Config\Database;
+use App\Repositories\PaymentRepository;
+use App\Support\JsonResponse;
+use Throwable;
 
 final class MpesaCallbackController
 {
+    public function __construct(private readonly ?PaymentRepository $repository = null) {}
+
     public function receive(): void
     {
-        // TODO: parse, validate, correlate, and idempotently persist Daraja callback.
-        // Do not trust callback fields until the transaction correlation rules exist.
-        JsonResponse::send([
-            'message' => 'Callback handler scaffold; processing is not implemented.',
-        ], 501);
+        $rawBody = file_get_contents('php://input');
+        if (!is_string($rawBody) || trim($rawBody) === '') {
+            JsonResponse::send(['ResultCode' => 1, 'ResultDesc' => 'Empty callback body'], 400);
+            return;
+        }
+
+        try {
+            $payload = json_decode($rawBody, true, 512, JSON_THROW_ON_ERROR);
+            if (!is_array($payload) || !isset($payload['Body']['stkCallback'])) {
+                JsonResponse::send(['ResultCode' => 1, 'ResultDesc' => 'Invalid callback structure'], 400);
+                return;
+            }
+            $repository = $this->repository ?? new PaymentRepository(Database::connection());
+            $accepted = $repository->processCallback(hash('sha256', $rawBody), $payload);
+            JsonResponse::send([
+                'ResultCode' => 0,
+                'ResultDesc' => $accepted
+                    ? 'Callback processed successfully'
+                    : 'Callback already processed or transaction not found',
+            ]);
+        } catch (Throwable $exception) {
+            JsonResponse::send([
+                'ResultCode' => 1,
+                'ResultDesc' => 'Unable to process callback',
+            ], 500);
+        }
     }
 }

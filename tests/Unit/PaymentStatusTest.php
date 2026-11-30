@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace Tests\\Unit;
+namespace Tests\Unit;
 
-use App\\Domain\\PaymentStatus;
-use PHPUnit\\Framework\\TestCase;
+use App\Domain\PaymentStatus;
+use PHPUnit\Framework\TestCase;
 
 final class PaymentStatusTest extends TestCase
 {

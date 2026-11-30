@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace App\\Http\\Controllers;
+namespace App\Http\Controllers;
 
-use App\\Support\\JsonResponse;
+use App\Support\JsonResponse;
 
 final class HealthController
 {
