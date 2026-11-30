@@ -84,4 +84,4 @@ composer format:check
 
 ## License
 
-MIT
+APACHE
