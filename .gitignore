@@ -1,0 +1,10 @@
+/vendor/
+/.env
+/.phpunit.cache/
+/.php-cs-fixer.cache
+/.phpstan-cache/
+/var/log/*
+!/var/log/.gitkeep
+.DS_Store
+.idea/
+.vscode/
