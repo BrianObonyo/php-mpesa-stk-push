@@ -63,7 +63,7 @@ composer analyse
 composer format:check
 ```
 
-## Planned API
+## API
 
 | Method | Endpoint | Purpose |
 |---|---|---|
@@ -82,6 +82,10 @@ composer format:check
 - A public HTTPS callback URL is required for Safaricom to reach a local development app; use a secure tunnelling tool for local testing.
 - The sample Sandbox shortcode is a commonly used Daraja test value. Verify the current test credentials and parameters in the official portal.
 
+## Logging
+
+Unexpected errors are written to `var/log/app.log` (git-ignored). API responses never expose internal error details; check the log instead. Secrets, tokens and passkeys must never be logged.
+
 ## License
 
-APACHE
+Apache License 2.0. See [LICENSE](LICENSE).

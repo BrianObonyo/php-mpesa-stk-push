@@ -7,6 +7,7 @@ namespace App\Http\Controllers;
 use App\Config\Database;
 use App\Repositories\PaymentRepository;
 use App\Support\JsonResponse;
+use App\Support\Logger;
 use Throwable;
 
 final class MpesaCallbackController
@@ -36,6 +37,7 @@ final class MpesaCallbackController
                     : 'Callback already processed or transaction not found',
             ]);
         } catch (Throwable $exception) {
+            Logger::error('M-Pesa callback processing failed', $exception);
             JsonResponse::send([
                 'ResultCode' => 1,
                 'ResultDesc' => 'Unable to process callback',

@@ -2,7 +2,7 @@
   "name": "brianobonyo/php-mpesa-stk-push",
   "description": "A modular PHP payment integration using Safaricom Daraja API.",
   "type": "project",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "require": {
     "php": "^8.2",
     "ext-curl": "*",

@@ -7,6 +7,7 @@ namespace App\Http\Controllers;
 use App\Config\Database;
 use App\Repositories\PaymentRepository;
 use App\Support\JsonResponse;
+use App\Support\Logger;
 use Throwable;
 
 final class PaymentController
@@ -24,6 +25,7 @@ final class PaymentController
             unset($payment['id']);
             JsonResponse::send($payment);
         } catch (Throwable $exception) {
+            Logger::error('Payment lookup failed', $exception);
             JsonResponse::send(['error' => 'Unable to retrieve payment'], 500);
         }
     }

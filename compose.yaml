@@ -11,6 +11,9 @@ services:
         condition: service_healthy
     volumes:
       - ./:/var/www/html
+      # Keep the vendor/ directory installed in the image; without this the
+      # bind mount above hides it and the app cannot autoload dependencies.
+      - /var/www/html/vendor
     restart: unless-stopped
 
   db:

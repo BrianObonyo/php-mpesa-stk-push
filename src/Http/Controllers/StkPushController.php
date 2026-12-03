@@ -8,6 +8,7 @@ use App\Config\Database;
 use App\Repositories\PaymentRepository;
 use App\Services\StkPushService;
 use App\Support\JsonResponse;
+use App\Support\Logger;
 use InvalidArgumentException;
 use Throwable;
 
@@ -30,7 +31,8 @@ final class StkPushController
         } catch (InvalidArgumentException $exception) {
             JsonResponse::send(['error' => $exception->getMessage()], 422);
         } catch (Throwable $exception) {
-            JsonResponse::send(['error' => $exception->getMessage()], 502);
+            Logger::error('STK Push initiation failed', $exception);
+            JsonResponse::send(['error' => 'Unable to initiate payment'], 502);
         }
     }
 }
