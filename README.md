@@ -82,6 +82,78 @@ composer format:check
 - A public HTTPS callback URL is required for Safaricom to reach a local development app; use a secure tunnelling tool for local testing.
 - The sample Sandbox shortcode is a commonly used Daraja test value. Verify the current test credentials and parameters in the official portal.
 
+## Security features
+
+### Callback secret
+
+Safaricom does not sign STK callbacks, so anyone who finds your callback URL could post a fake "payment successful". Protect it with a secret path segment:
+
+```bash
+php -r 'echo bin2hex(random_bytes(24));'      # generate a secret
+```
+
+```env
+DARAJA_CALLBACK_SECRET=<the generated value>
+DARAJA_CALLBACK_URL=https://your-host/api/v1/mpesa/callback/<the generated value>
+```
+
+- With a secret set, `POST /api/v1/mpesa/callback/{secret}` is the only accepted callback route. The bare route and wrong secrets return `404`, and the rejection is logged without the supplied value.
+- The secret needs at least 24 characters of `A-Z a-z 0-9 _ -`.
+- `POST /stk-push` refuses to run if `DARAJA_CALLBACK_URL` does not end with the secret, so a mismatch cannot silently drop callbacks.
+- Treat the secret like a password: do not commit it or log full callback URLs. Rotating it means updating both variables; callbacks for in-flight payments sent to the old URL will be rejected, and `bin/reconcile.php` settles those.
+- With no secret configured, the bare route keeps working (convenient for local development). Always set one in production.
+
+### Idempotency keys
+
+Send an `Idempotency-Key` header with `POST /api/v1/payments/stk-push` so network retries never prompt a customer twice:
+
+```bash
+curl -X POST http://localhost:8080/api/v1/payments/stk-push \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: order-1234-attempt-1' \
+  -d '{"phone":"0712345678","amount":100}'
+```
+
+| Situation | Response |
+|---|---|
+| New key | `202` and the normal result |
+| Same key, same request | `200` with `Idempotent-Replayed: true` and the stored result (`payment_id`, `status`, checkout IDs). Daraja is **not** called again |
+| Same key, different phone/amount/reference | `422` |
+| Same key while the first request is still being processed | `409` |
+| Same key after the first attempt `failed` | `200` replaying `status: failed`. Use a **new key** to retry |
+
+- Keys are 8-128 characters: letters, digits, `_ . : -`. Use a UUID or `<order>-<attempt>`.
+- Keys are global (the API has no accounts yet), so make them unguessable and unique per attempt.
+- Set `STK_REQUIRE_IDEMPOTENCY_KEY=true` to reject requests that have no key.
+- The key and request fingerprint are stored on the payment but never returned by `GET /payments/{id}`.
+
+### Rate limiting
+
+`POST /stk-push` is limited per client IP and per customer phone number. The phone limit stops anyone from spamming a customer with payment prompts.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RATE_LIMIT_ENABLED` | `true` | Master switch |
+| `RATE_LIMIT_IP_MAX` / `RATE_LIMIT_IP_WINDOW` | `10` / `60` | Requests per IP per window (seconds) |
+| `RATE_LIMIT_PHONE_MAX` / `RATE_LIMIT_PHONE_WINDOW` | `5` / `600` | Prompts per phone number per window (seconds) |
+| `RATE_LIMIT_TRUST_PROXY` | `false` | Use the last `X-Forwarded-For` entry as the client IP |
+
+- Over the limit returns `429` with a `Retry-After` header and `retry_after` in the body.
+- Idempotent replays do not use up the per-phone limit.
+- Counters live in MySQL (`rate_limits`), so limits are shared across workers and containers. Phone numbers and IPs are stored only as SHA-256 hashes. `bin/reconcile.php` purges old rows.
+- Fixed windows allow a short burst of up to twice the limit around a window boundary.
+- Behind a reverse proxy, every request looks like it comes from the proxy. Set `RATE_LIMIT_TRUST_PROXY=true` **only** when exactly one trusted proxy that appends to `X-Forwarded-For` sits in front of the app, otherwise clients can spoof their address.
+
+## Upgrading an existing database
+
+Fresh installs get everything from `database/schema.sql`. If your database already exists, run the migration **once**:
+
+```bash
+mysql -u <user> -p < database/migrations/001_idempotency_and_rate_limits.sql
+```
+
+It adds `payments.idempotency_key`, `payments.request_fingerprint` and the `rate_limits` table, and keeps existing payments untouched.
+
 ## Reconciling stuck payments
 
 If a callback never arrives (network issue, server down), a payment stays `processing`. `bin/reconcile.php` asks Daraja for the result using STK Query and applies it with the same rules as callbacks.

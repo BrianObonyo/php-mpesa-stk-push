@@ -37,6 +37,12 @@ The STK Push initiation response only confirms that Safaricom accepted or reject
 
 A callback can reach the server before the checkout request ID has been saved on the payment. Such events are stored **unprocessed** (`processed_at IS NULL`). As soon as `setCheckoutRequest()` links the IDs, it applies any stored callbacks, so the final status is the same whichever request wins the race.
 
+## Request protection
+
+- **Callback secret:** the callback route is `/api/v1/mpesa/callback/{secret}`, compared in constant time (`hash_equals`). Unauthorized callers get a plain `404`.
+- **Idempotency:** `payments.idempotency_key` is `UNIQUE`. `StkPushService` looks the key up first (replay), and if two identical requests race, the database rejects the second insert, which is then answered as a replay or `409`. A fingerprint of the normalized phone, amount and account reference detects key reuse with a different request.
+- **Rate limiting:** `RateLimiter` keeps a fixed-window counter per hashed bucket in `rate_limits` using one atomic `INSERT ... ON DUPLICATE KEY UPDATE`. The IP limit runs before the body is parsed; the phone limit runs after validation and after the idempotency lookup, so invalid requests and replays do not use it up.
+
 ## Reconciliation
 
 `PaymentReconciliationService` (run through `bin/reconcile.php`) settles payments whose callback never arrived. It selects `processing` payments untouched for N minutes, calls STK Query, and applies the `ResultCode` through the same repository method used for callbacks, so status mapping and the "never overwrite successful" rule are shared. Daraja's "transaction is being processed" error is treated as still pending. `pending` payments with no checkout request ID are failed after a grace period.

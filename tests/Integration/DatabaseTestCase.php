@@ -44,6 +44,13 @@ abstract class DatabaseTestCase extends TestCase
             self::markTestSkipped('No test database available.');
         }
 
+        // Always start from the current schema. The guard makes sure this can
+        // never drop anything but a dedicated test database.
+        if (!str_ends_with($name, '_test') || preg_match('/^[A-Za-z0-9_]+$/', $name) !== 1) {
+            self::fail('TEST_DB_NAME must be alphanumeric and end with "_test".');
+        }
+        $pdo->exec('DROP DATABASE IF EXISTS `' . $name . '`');
+
         $schema = (string) file_get_contents(dirname(__DIR__, 2) . '/database/schema.sql');
         $pdo->exec(str_replace('mpesa_stk_push', $name, $schema));
         self::$pdo = $pdo;
@@ -54,6 +61,7 @@ abstract class DatabaseTestCase extends TestCase
         $pdo = self::$pdo;
         self::assertNotNull($pdo);
         $pdo->exec('DELETE FROM callback_events');
+        $pdo->exec('DELETE FROM rate_limits');
         $pdo->exec('DELETE FROM payments');
         $this->repository = new PaymentRepository($pdo);
 

@@ -7,6 +7,7 @@ use App\Config\Database;
 use App\Repositories\PaymentRepository;
 use App\Services\PaymentReconciliationService;
 use App\Services\StkQueryService;
+use App\Support\RateLimiter;
 
 if (PHP_SAPI !== 'cli') {
     http_response_code(404);
@@ -63,10 +64,8 @@ if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB)) {
     exit(0);
 }
 
-$service = new PaymentReconciliationService(
-    new PaymentRepository(Database::connection()),
-    new StkQueryService(),
-);
+$database = Database::connection();
+$service = new PaymentReconciliationService(new PaymentRepository($database), new StkQueryService());
 $summary = $service->reconcile($olderThan, $limit, $dryRun, $abandonAfter);
 
 fwrite(STDOUT, sprintf(
@@ -81,6 +80,13 @@ fwrite(STDOUT, sprintf(
 ));
 foreach ($summary['details'] as $detail) {
     fwrite(STDOUT, sprintf("  %s %s\n", $detail['payment_id'], $detail['outcome']));
+}
+
+if (!$dryRun) {
+    $purged = (new RateLimiter($database))->purgeExpired();
+    if ($purged > 0) {
+        fwrite(STDOUT, sprintf("Purged %d expired rate-limit rows.\n", $purged));
+    }
 }
 
 flock($lock, LOCK_UN);
