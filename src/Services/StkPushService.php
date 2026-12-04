@@ -5,11 +5,15 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Repositories\PaymentRepository;
+use App\Support\DarajaSecurity;
 use InvalidArgumentException;
 use RuntimeException;
+use Throwable;
 
 final class StkPushService
 {
+    private const DEFAULT_MAX_AMOUNT = 250000;
+
     public function __construct(
         private readonly ?DarajaAuthService $auth = null,
         private readonly ?PaymentRepository $repository = null,
@@ -21,47 +25,58 @@ final class StkPushService
      */
     public function initiate(array $input): array
     {
+        // 1. Validate everything that can be validated before touching the database.
         $phone = $this->normalizePhone($input['phone'] ?? $input['phone_number'] ?? null);
-        $amount = filter_var($input['amount'] ?? null, FILTER_VALIDATE_FLOAT);
-        if ($amount === false || $amount <= 0) {
-            throw new InvalidArgumentException('A positive amount is required.');
-        }
-
-        $publicId = null;
-        if ($this->repository !== null) {
-            $accountReference = isset($input['account_reference'])
-                ? (string) $input['account_reference']
-                : ($_ENV['DARAJA_ACCOUNT_REFERENCE'] ?? 'PAYMENT');
-            $publicId = $this->repository->createPendingPayment($phone, (float) $amount, $accountReference);
-        }
-
-        $timestamp = gmdate('YmdHis');
+        $amount = $this->parseAmount($input['amount'] ?? null);
         $shortcode = (string) ($_ENV['DARAJA_SHORTCODE'] ?? '');
         $passkey = (string) ($_ENV['DARAJA_PASSKEY'] ?? '');
-        if ($shortcode === '' || $passkey === '') {
-            throw new RuntimeException('Daraja shortcode and passkey are not configured.');
-        }
+        $callbackUrl = (string) ($_ENV['DARAJA_CALLBACK_URL'] ?? '');
+        $this->assertConfigured($shortcode, $passkey, $callbackUrl);
+
+        $accountReference = isset($input['account_reference'])
+            ? (string) $input['account_reference']
+            : (string) ($_ENV['DARAJA_ACCOUNT_REFERENCE'] ?? 'PAYMENT');
+
+        // 2. Only now record the pending payment.
+        $publicId = $this->repository?->createPendingPayment($phone, (float) $amount, $accountReference);
+
+        $timestamp = DarajaSecurity::timestamp();
         $payload = [
             'BusinessShortCode' => $shortcode,
-            'Password' => base64_encode($shortcode . $passkey . $timestamp),
+            'Password' => DarajaSecurity::password($shortcode, $passkey, $timestamp),
             'Timestamp' => $timestamp,
             'TransactionType' => $_ENV['DARAJA_TRANSACTION_TYPE'] ?? 'CustomerPayBillOnline',
-            'Amount' => (int) round((float) $amount),
+            'Amount' => $amount,
             'PartyA' => $phone,
             'PartyB' => $shortcode,
             'PhoneNumber' => $phone,
-            'CallBackURL' => $_ENV['DARAJA_CALLBACK_URL'] ?? '',
-            'AccountReference' => isset($input['account_reference'])
-                ? (string) $input['account_reference']
-                : ($_ENV['DARAJA_ACCOUNT_REFERENCE'] ?? 'PAYMENT'),
+            'CallBackURL' => $callbackUrl,
+            'AccountReference' => $accountReference,
             'TransactionDesc' => $_ENV['DARAJA_TRANSACTION_DESCRIPTION'] ?? 'Payment',
         ];
 
-        $response = $this->request($payload);
-        $checkoutRequestId = isset($response['CheckoutRequestID']) ? (string) $response['CheckoutRequestID'] : null;
-        $merchantRequestId = isset($response['MerchantRequestID']) ? (string) $response['MerchantRequestID'] : null;
-        if ($publicId !== null && $checkoutRequestId !== null && $merchantRequestId !== null) {
-            $this->repository->setCheckoutRequest($publicId, $merchantRequestId, $checkoutRequestId);
+        // 3. Call Daraja. Any failure marks the payment as failed so it never
+        //    stays "pending" forever.
+        try {
+            $response = $this->request($payload);
+            $responseCode = (string) ($response['ResponseCode'] ?? '');
+            $checkoutRequestId = isset($response['CheckoutRequestID']) ? (string) $response['CheckoutRequestID'] : null;
+            $merchantRequestId = isset($response['MerchantRequestID']) ? (string) $response['MerchantRequestID'] : null;
+            if ($responseCode !== '0' || $checkoutRequestId === null || $merchantRequestId === null) {
+                throw new RuntimeException(
+                    'Daraja rejected the STK Push request: '
+                    . (string) ($response['ResponseDescription'] ?? $response['errorMessage'] ?? 'unknown error'),
+                );
+            }
+        } catch (Throwable $exception) {
+            if ($publicId !== null) {
+                $this->repository?->markFailed($publicId, null, $exception->getMessage());
+            }
+            throw $exception;
+        }
+
+        if ($publicId !== null) {
+            $this->repository?->setCheckoutRequest($publicId, $merchantRequestId, $checkoutRequestId);
         }
 
         return [
@@ -80,6 +95,39 @@ final class StkPushService
     public function push(array $input): array
     {
         return $this->initiate($input);
+    }
+
+    private function assertConfigured(string $shortcode, string $passkey, string $callbackUrl): void
+    {
+        if ($shortcode === '' || $passkey === '') {
+            throw new RuntimeException('Daraja shortcode and passkey are not configured.');
+        }
+        if (filter_var($callbackUrl, FILTER_VALIDATE_URL) === false || !str_starts_with($callbackUrl, 'https://')) {
+            throw new RuntimeException('DARAJA_CALLBACK_URL must be a valid public HTTPS URL.');
+        }
+    }
+
+    /** Accepts whole shillings only (int, "100", 100.0, "100.00"). */
+    private function parseAmount(mixed $value): int
+    {
+        if (is_bool($value) || !(is_int($value) || is_float($value) || is_string($value)) || !is_numeric($value)) {
+            throw new InvalidArgumentException('A positive amount is required.');
+        }
+
+        $number = (float) $value;
+        if (!is_finite($number) || $number <= 0) {
+            throw new InvalidArgumentException('A positive amount is required.');
+        }
+        if ($number !== floor($number)) {
+            throw new InvalidArgumentException('Amount must be a whole number of shillings.');
+        }
+
+        $max = (int) ($_ENV['DARAJA_MAX_AMOUNT'] ?? self::DEFAULT_MAX_AMOUNT);
+        if ($max > 0 && $number > $max) {
+            throw new InvalidArgumentException('Amount exceeds the maximum allowed (' . $max . ').');
+        }
+
+        return (int) $number;
     }
 
     private function normalizePhone(mixed $phone): string
@@ -112,39 +160,13 @@ final class StkPushService
             'Content-Type: application/json',
             'Accept: application/json',
         ];
-        if (is_callable($this->httpRequest)) {
-            $response = call_user_func($this->httpRequest, $url, 'POST', $payload, $headers);
-            if (!is_array($response)) {
-                throw new RuntimeException('Daraja STK Push request failed.');
-            }
-            return $response;
+
+        $client = is_callable($this->httpRequest) ? $this->httpRequest : new DarajaHttpClient();
+        $response = call_user_func($client, $url, 'POST', $payload, $headers);
+        if (!is_array($response)) {
+            throw new RuntimeException('Daraja STK Push request failed.');
         }
 
-        $curl = curl_init($url);
-        if ($curl === false) {
-            throw new RuntimeException('Unable to initialize Daraja HTTP client.');
-        }
-        curl_setopt_array($curl, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => json_encode($payload, JSON_THROW_ON_ERROR),
-            CURLOPT_HTTPHEADER => $headers,
-            CURLOPT_TIMEOUT => 30,
-        ]);
-        $raw = curl_exec($curl);
-        $status = (int) curl_getinfo($curl, CURLINFO_HTTP_CODE);
-        $error = curl_error($curl);
-        curl_close($curl);
-        if (!is_string($raw) || $error !== '') {
-            throw new RuntimeException('Daraja STK Push request failed: ' . ($error ?: 'no response'));
-        }
-        $decoded = json_decode($raw, true);
-        if (!is_array($decoded)) {
-            throw new RuntimeException('Daraja returned invalid JSON.');
-        }
-        if ($status < 200 || $status >= 300) {
-            throw new RuntimeException((string) ($decoded['errorMessage'] ?? ('HTTP ' . $status)));
-        }
-        return $decoded;
+        return $response;
     }
 }

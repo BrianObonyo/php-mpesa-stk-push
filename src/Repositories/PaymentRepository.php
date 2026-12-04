@@ -32,6 +32,53 @@ final class PaymentRepository
         return $payment === false ? null : $payment;
     }
 
+    /**
+     * Payments that were sent to Daraja but have no final result yet.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function findStuckPayments(int $olderThanMinutes, int $limit): array
+    {
+        $statement = $this->database->prepare(
+            'SELECT * FROM payments
+             WHERE status = :status
+               AND checkout_request_id IS NOT NULL
+               AND updated_at <= DATE_SUB(CURRENT_TIMESTAMP, INTERVAL :minutes MINUTE)
+             ORDER BY updated_at ASC
+             LIMIT :row_limit',
+        );
+        $statement->bindValue('status', PaymentStatus::Processing->value);
+        $statement->bindValue('minutes', $olderThanMinutes, PDO::PARAM_INT);
+        $statement->bindValue('row_limit', $limit, PDO::PARAM_INT);
+        $statement->execute();
+
+        return array_values($statement->fetchAll());
+    }
+
+    /**
+     * Payments that were recorded but never reached Daraja (no checkout id),
+     * e.g. because the process died between the insert and the API call.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function findAbandonedPayments(int $olderThanMinutes, int $limit): array
+    {
+        $statement = $this->database->prepare(
+            'SELECT * FROM payments
+             WHERE status = :status
+               AND checkout_request_id IS NULL
+               AND created_at <= DATE_SUB(CURRENT_TIMESTAMP, INTERVAL :minutes MINUTE)
+             ORDER BY created_at ASC
+             LIMIT :row_limit',
+        );
+        $statement->bindValue('status', PaymentStatus::Pending->value);
+        $statement->bindValue('minutes', $olderThanMinutes, PDO::PARAM_INT);
+        $statement->bindValue('row_limit', $limit, PDO::PARAM_INT);
+        $statement->execute();
+
+        return array_values($statement->fetchAll());
+    }
+
     public function createPendingPayment(string $phoneNumber, float $amount, ?string $accountReference = null): string
     {
         $publicId = $this->newUuid();
@@ -49,6 +96,10 @@ final class PaymentRepository
         return $publicId;
     }
 
+    /**
+     * Links the Daraja IDs to a payment and then applies any callback that
+     * arrived before this link existed (callbacks can beat the STK response).
+     */
     public function setCheckoutRequest(string $publicId, string $merchantRequestId, string $checkoutRequestId): bool
     {
         $statement = $this->database->prepare(
@@ -57,28 +108,217 @@ final class PaymentRepository
                  checkout_request_id = :checkout_request_id,
                  status = :status,
                  updated_at = CURRENT_TIMESTAMP
-             WHERE public_id = :public_id',
+             WHERE public_id = :public_id AND status = :pending',
         );
         $statement->execute([
             'merchant_request_id' => $merchantRequestId,
             'checkout_request_id' => $checkoutRequestId,
             'status' => PaymentStatus::Processing->value,
             'public_id' => $publicId,
+            'pending' => PaymentStatus::Pending->value,
         ]);
+        $linked = $statement->rowCount() > 0;
+
+        if ($linked) {
+            $this->applyStoredCallbacks($checkoutRequestId);
+        }
+
+        return $linked;
+    }
+
+    /** Marks a payment as failed unless it already reached a successful state. */
+    public function markFailed(string $publicId, ?int $resultCode, string $description): bool
+    {
+        $statement = $this->database->prepare(
+            'UPDATE payments
+             SET status = :status,
+                 result_code = COALESCE(:result_code, result_code),
+                 result_description = :result_description,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE public_id = :public_id AND status IN (:pending, :processing)',
+        );
+        $statement->execute([
+            'status' => PaymentStatus::Failed->value,
+            'result_code' => $resultCode,
+            'result_description' => mb_substr($description, 0, 255),
+            'public_id' => $publicId,
+            'pending' => PaymentStatus::Pending->value,
+            'processing' => PaymentStatus::Processing->value,
+        ]);
+
         return $statement->rowCount() > 0;
     }
 
-    /** @param array<string, mixed> $payload */
+    /** @param array<string, mixed> $payload
+     *  @return bool true when the callback was applied to a payment
+     */
     public function processCallback(string $eventHash, array $payload): bool
+    {
+        $result = $this->parseCallback($payload);
+
+        $this->database->beginTransaction();
+        try {
+            // The event is stored unprocessed. It is only marked processed once
+            // it has actually been applied to a payment.
+            $insertEvent = $this->database->prepare(
+                'INSERT INTO callback_events (event_hash, checkout_request_id, payload)
+                 VALUES (:event_hash, :checkout_request_id, :payload)',
+            );
+            try {
+                $insertEvent->execute([
+                    'event_hash' => $eventHash,
+                    'checkout_request_id' => $result['checkout_request_id'],
+                    'payload' => json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+                ]);
+            } catch (PDOException $exception) {
+                if ((int) ($exception->errorInfo[1] ?? 0) !== 1062) {
+                    throw $exception;
+                }
+                $this->database->rollBack();
+                return false;
+            }
+            $eventId = (int) $this->database->lastInsertId();
+
+            if ($this->findByCheckoutRequestId($result['checkout_request_id']) === null) {
+                // Payment not linked yet: keep the event unprocessed so that
+                // setCheckoutRequest() can apply it as soon as the link exists.
+                $this->database->commit();
+                return false;
+            }
+
+            $this->applyResult($result);
+            $this->markEventProcessed($eventId);
+
+            $this->database->commit();
+            return true;
+        } catch (Throwable $exception) {
+            if ($this->database->inTransaction()) {
+                $this->database->rollBack();
+            }
+            throw $exception;
+        }
+    }
+
+    /** Applies result data (from a callback or an STK Query) to a payment. */
+    public function applyResultByCheckoutRequestId(
+        string $checkoutRequestId,
+        ?int $resultCode,
+        ?string $resultDescription,
+        ?string $receipt = null,
+        ?string $transactionDate = null,
+    ): bool {
+        return $this->applyResult([
+            'checkout_request_id' => $checkoutRequestId,
+            'result_code' => $resultCode,
+            'result_description' => $resultDescription,
+            'receipt' => $receipt,
+            'transaction_date' => $transactionDate,
+        ]);
+    }
+
+    private function applyStoredCallbacks(string $checkoutRequestId): void
+    {
+        $select = $this->database->prepare(
+            'SELECT id, payload FROM callback_events
+             WHERE checkout_request_id = :checkout_request_id AND processed_at IS NULL
+             ORDER BY id ASC',
+        );
+        $select->execute(['checkout_request_id' => $checkoutRequestId]);
+        $events = $select->fetchAll();
+
+        foreach ($events as $event) {
+            $payload = json_decode((string) $event['payload'], true);
+            if (!is_array($payload)) {
+                continue;
+            }
+            $this->database->beginTransaction();
+            try {
+                $this->applyResult($this->parseCallback($payload));
+                $this->markEventProcessed((int) $event['id']);
+                $this->database->commit();
+            } catch (Throwable $exception) {
+                if ($this->database->inTransaction()) {
+                    $this->database->rollBack();
+                }
+                throw $exception;
+            }
+        }
+    }
+
+    /** @param array{checkout_request_id: string, result_code: ?int, result_description: ?string, receipt: ?string, transaction_date: ?string} $result */
+    private function applyResult(array $result): bool
+    {
+        // A payment that is already successful is never overwritten by a late,
+        // duplicate or conflicting result.
+        $update = $this->database->prepare(
+            'UPDATE payments
+             SET mpesa_receipt_number = COALESCE(:mpesa_receipt_number, mpesa_receipt_number),
+                 transaction_date = COALESCE(:transaction_date, transaction_date),
+                 result_code = :result_code,
+                 result_description = :result_description,
+                 status = :status,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE checkout_request_id = :checkout_request_id AND status <> :successful',
+        );
+        $update->execute([
+            'mpesa_receipt_number' => $result['receipt'],
+            'transaction_date' => $result['transaction_date'],
+            'result_code' => $result['result_code'],
+            'result_description' => $result['result_description'] === null
+                ? null
+                : mb_substr($result['result_description'], 0, 255),
+            'status' => PaymentStatus::fromResultCode($result['result_code'])->value,
+            'checkout_request_id' => $result['checkout_request_id'],
+            'successful' => PaymentStatus::Successful->value,
+        ]);
+        if ($update->rowCount() > 0) {
+            return true;
+        }
+
+        // The payment may already be successful (e.g. confirmed through STK
+        // Query, which carries no receipt). A later callback may still supply
+        // the receipt number and date; fill them in without changing status.
+        if ($result['result_code'] === 0) {
+            $fill = $this->database->prepare(
+                'UPDATE payments
+                 SET mpesa_receipt_number = COALESCE(mpesa_receipt_number, :mpesa_receipt_number),
+                     transaction_date = COALESCE(transaction_date, :transaction_date),
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE checkout_request_id = :checkout_request_id
+                   AND status = :successful
+                   AND (mpesa_receipt_number IS NULL OR transaction_date IS NULL)',
+            );
+            $fill->execute([
+                'mpesa_receipt_number' => $result['receipt'],
+                'transaction_date' => $result['transaction_date'],
+                'checkout_request_id' => $result['checkout_request_id'],
+                'successful' => PaymentStatus::Successful->value,
+            ]);
+
+            return $fill->rowCount() > 0;
+        }
+
+        return false;
+    }
+
+    private function markEventProcessed(int $eventId): void
+    {
+        $statement = $this->database->prepare(
+            'UPDATE callback_events SET processed_at = CURRENT_TIMESTAMP WHERE id = :id AND processed_at IS NULL',
+        );
+        $statement->execute(['id' => $eventId]);
+    }
+
+    /** @param array<string, mixed> $payload
+     *  @return array{checkout_request_id: string, result_code: ?int, result_description: ?string, receipt: ?string, transaction_date: ?string}
+     */
+    private function parseCallback(array $payload): array
     {
         $body = $payload['Body']['stkCallback'] ?? null;
         if (!is_array($body) || !isset($body['CheckoutRequestID'])) {
             throw new RuntimeException('Invalid M-Pesa callback structure.');
         }
 
-        $checkoutRequestId = (string) $body['CheckoutRequestID'];
-        $resultCode = isset($body['ResultCode']) ? (int) $body['ResultCode'] : null;
-        $resultDescription = isset($body['ResultDesc']) ? (string) $body['ResultDesc'] : null;
         $receipt = null;
         $transactionDate = null;
         $items = $body['CallbackMetadata']['Item'] ?? [];
@@ -96,59 +336,13 @@ final class PaymentRepository
             }
         }
 
-        $this->database->beginTransaction();
-        try {
-            $insertEvent = $this->database->prepare(
-                'INSERT INTO callback_events
-                    (event_hash, checkout_request_id, payload, processed_at)
-                 VALUES (:event_hash, :checkout_request_id, :payload, CURRENT_TIMESTAMP)',
-            );
-            try {
-                $insertEvent->execute([
-                    'event_hash' => $eventHash,
-                    'checkout_request_id' => $checkoutRequestId,
-                    'payload' => json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
-                ]);
-            } catch (PDOException $exception) {
-                if ((int) ($exception->errorInfo[1] ?? 0) !== 1062) {
-                    throw $exception;
-                }
-                $this->database->rollBack();
-                return false;
-            }
-
-            if ($this->findByCheckoutRequestId($checkoutRequestId) === null) {
-                $this->database->commit();
-                return false;
-            }
-
-            $update = $this->database->prepare(
-                'UPDATE payments
-                 SET mpesa_receipt_number = COALESCE(:mpesa_receipt_number, mpesa_receipt_number),
-                     transaction_date = COALESCE(:transaction_date, transaction_date),
-                     result_code = :result_code,
-                     result_description = :result_description,
-                     status = :status,
-                     updated_at = CURRENT_TIMESTAMP
-                 WHERE checkout_request_id = :checkout_request_id',
-            );
-            $update->execute([
-                'mpesa_receipt_number' => $receipt,
-                'transaction_date' => $transactionDate,
-                'result_code' => $resultCode,
-                'result_description' => $resultDescription,
-                'status' => $resultCode === 0 ? PaymentStatus::Successful->value : PaymentStatus::Failed->value,
-                'checkout_request_id' => $checkoutRequestId,
-            ]);
-
-            $this->database->commit();
-            return true;
-        } catch (Throwable $exception) {
-            if ($this->database->inTransaction()) {
-                $this->database->rollBack();
-            }
-            throw $exception;
-        }
+        return [
+            'checkout_request_id' => (string) $body['CheckoutRequestID'],
+            'result_code' => isset($body['ResultCode']) ? (int) $body['ResultCode'] : null,
+            'result_description' => isset($body['ResultDesc']) ? (string) $body['ResultDesc'] : null,
+            'receipt' => $receipt,
+            'transaction_date' => $transactionDate,
+        ];
     }
 
     private function newUuid(): string

@@ -12,4 +12,20 @@ enum PaymentStatus: string
     case Failed = 'failed';
     case Cancelled = 'cancelled';
     case Expired = 'expired';
+
+    /** Maps a Daraja STK callback / query ResultCode to a final payment status. */
+    public static function fromResultCode(?int $resultCode): self
+    {
+        return match ($resultCode) {
+            0 => self::Successful,
+            1032 => self::Cancelled,
+            1037 => self::Expired,
+            default => self::Failed,
+        };
+    }
+
+    public function isFinal(): bool
+    {
+        return $this !== self::Pending && $this !== self::Processing;
+    }
 }

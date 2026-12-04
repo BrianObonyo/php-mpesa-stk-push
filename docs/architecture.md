@@ -9,17 +9,42 @@
 - `Config`: infrastructure configuration.
 - `Support`: shared HTTP response utilities.
 
-## Payment lifecycle (target)
+## Payment lifecycle
 
 `pending -> processing -> successful | failed | cancelled | expired`
 
 The STK Push initiation response only confirms that Safaricom accepted or rejected the request. The final payment result is asynchronous and must be derived from the callback, with reconciliation through STK Query where appropriate.
 
-## Callback safety (to implement)
+## Callback safety
 
 1. Parse the callback body and validate its expected structure.
 2. Identify the transaction using `CheckoutRequestID`.
-3. Store each callback event with a unique event hash.
+3. Store each callback event with a unique event hash (duplicates are ignored).
 4. Apply the payment update in a database transaction.
-5. Ignore duplicate events safely.
-6. Never allow an unrelated callback to update a payment.
+5. Never allow an unrelated callback to update a payment.
+6. Never overwrite a `successful` payment with a later result.
+
+### Result codes
+
+| ResultCode | Payment status |
+|---|---|
+| `0` | `successful` |
+| `1032` | `cancelled` (customer cancelled the prompt) |
+| `1037` | `expired` (prompt timed out) |
+| anything else | `failed` |
+
+### Callback arriving before the STK response is stored
+
+A callback can reach the server before the checkout request ID has been saved on the payment. Such events are stored **unprocessed** (`processed_at IS NULL`). As soon as `setCheckoutRequest()` links the IDs, it applies any stored callbacks, so the final status is the same whichever request wins the race.
+
+## Reconciliation
+
+`PaymentReconciliationService` (run through `bin/reconcile.php`) settles payments whose callback never arrived. It selects `processing` payments untouched for N minutes, calls STK Query, and applies the `ResultCode` through the same repository method used for callbacks, so status mapping and the "never overwrite successful" rule are shared. Daraja's "transaction is being processed" error is treated as still pending. `pending` payments with no checkout request ID are failed after a grace period.
+
+## Initiation failures
+
+`StkPushService::initiate()` validates input and configuration (shortcode, passkey, HTTPS callback URL, whole-shilling amount up to `DARAJA_MAX_AMOUNT`) before creating the payment row. If Daraja errors or rejects the request, the payment is marked `failed` rather than left `pending`.
+
+## HTTP client
+
+All Daraja calls go through `App\Services\DarajaHttpClient`. Services accept an optional `httpRequest` callable so tests never hit the network.

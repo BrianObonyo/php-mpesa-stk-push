@@ -27,7 +27,8 @@
   },
   "scripts": {
     "test": "phpunit",
-    "analyse": "phpstan analyse src public --level=8",
+    "analyse": "phpstan analyse src public bin --level=8",
+    "reconcile": "php bin/reconcile.php",
     "format:check": "php-cs-fixer fix --dry-run --diff",
     "format": "php-cs-fixer fix"
   },
