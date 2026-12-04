@@ -18,7 +18,7 @@ A modular PHP payment integration using Safaricom Daraja API for M-Pesa STK Push
 - PDO
 - Safaricom Daraja API (Sandbox for development)
 - Composer, PHPUnit, PHPStan, PHP-CS-Fixer
-- Docker Compose
+- Docker Compose.
 
 ## Quick start (Docker)
 
