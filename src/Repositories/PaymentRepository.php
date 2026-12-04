@@ -79,20 +79,46 @@ final class PaymentRepository
         return array_values($statement->fetchAll());
     }
 
-    public function createPendingPayment(string $phoneNumber, float $amount, ?string $accountReference = null): string
+    /** @return array<string, mixed>|null */
+    public function findByIdempotencyKey(string $idempotencyKey): ?array
     {
+        $statement = $this->database->prepare('SELECT * FROM payments WHERE idempotency_key = :key LIMIT 1');
+        $statement->execute(['key' => $idempotencyKey]);
+        $payment = $statement->fetch();
+
+        return $payment === false ? null : $payment;
+    }
+
+    /** @throws DuplicateIdempotencyKeyException when the idempotency key is already stored */
+    public function createPendingPayment(
+        string $phoneNumber,
+        float $amount,
+        ?string $accountReference = null,
+        ?string $idempotencyKey = null,
+        ?string $requestFingerprint = null,
+    ): string {
         $publicId = $this->newUuid();
         $statement = $this->database->prepare(
-            'INSERT INTO payments (public_id, phone_number, amount, account_reference, status)
-             VALUES (:public_id, :phone_number, :amount, :account_reference, :status)',
+            'INSERT INTO payments (public_id, phone_number, amount, account_reference, status, idempotency_key, request_fingerprint)
+             VALUES (:public_id, :phone_number, :amount, :account_reference, :status, :idempotency_key, :request_fingerprint)',
         );
-        $statement->execute([
-            'public_id' => $publicId,
-            'phone_number' => $phoneNumber,
-            'amount' => number_format($amount, 2, '.', ''),
-            'account_reference' => $accountReference,
-            'status' => PaymentStatus::Pending->value,
-        ]);
+        try {
+            $statement->execute([
+                'public_id' => $publicId,
+                'phone_number' => $phoneNumber,
+                'amount' => number_format($amount, 2, '.', ''),
+                'account_reference' => $accountReference,
+                'status' => PaymentStatus::Pending->value,
+                'idempotency_key' => $idempotencyKey,
+                'request_fingerprint' => $requestFingerprint,
+            ]);
+        } catch (PDOException $exception) {
+            if ($idempotencyKey !== null && (int) ($exception->errorInfo[1] ?? 0) === 1062) {
+                throw new DuplicateIdempotencyKeyException('Idempotency key already used.', 0, $exception);
+            }
+            throw $exception;
+        }
+
         return $publicId;
     }
 

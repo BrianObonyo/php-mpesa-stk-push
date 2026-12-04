@@ -22,7 +22,7 @@ final class PaymentController
                 return;
             }
 
-            unset($payment['id']);
+            unset($payment['id'], $payment['idempotency_key'], $payment['request_fingerprint']);
             JsonResponse::send($payment);
         } catch (Throwable $exception) {
             Logger::error('Payment lookup failed', $exception);
