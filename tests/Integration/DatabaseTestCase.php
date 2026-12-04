@@ -40,7 +40,12 @@ abstract class DatabaseTestCase extends TestCase
                 PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
                 PDO::ATTR_EMULATE_PREPARES => false,
             ]);
-        } catch (PDOException) {
+        } catch (PDOException $exception) {
+            // CI sets REQUIRE_TEST_DB=1 so an unreachable database fails the
+            // build instead of silently skipping every integration test.
+            if (getenv('REQUIRE_TEST_DB') === '1') {
+                self::fail('Test database required but unreachable: ' . $exception->getMessage());
+            }
             self::markTestSkipped('No test database available.');
         }
 

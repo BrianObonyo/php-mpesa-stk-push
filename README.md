@@ -190,6 +190,22 @@ There is deliberately no public HTTP endpoint for this: the API has no authentic
 - Daraja `ResultCode` `1032` becomes `cancelled`, `1037` becomes `expired`, other non-zero codes become `failed`.
 - The Daraja timestamp is generated in `Africa/Nairobi` time.
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every push to `main` and on every pull request, for PHP 8.2, 8.3 and 8.4 against a MySQL 8.4 service:
+
+1. `composer validate --strict`
+2. `composer format:check`
+3. `composer analyse` (PHPStan level 8)
+4. `composer test`: unit **and** database integration tests
+5. a smoke run of `bin/reconcile.php --dry-run` against the real schema
+
+CI sets `REQUIRE_TEST_DB=1`, so an unreachable database fails the build instead of silently skipping the integration tests. Locally, without that variable, they are skipped when no test database exists.
+
+A separate, non-blocking `Dependency audit` job runs `composer audit`. `.github/dependabot.yml` opens weekly update pull requests for Composer packages and GitHub Actions.
+
+To make CI a merge requirement, enable branch protection on `main` and require the three `PHP 8.x` checks.
+
 ## Integration tests
 
 `tests/Integration` needs a MySQL/MariaDB test database and is skipped automatically when none is reachable. Configure with `TEST_DB_HOST`, `TEST_DB_PORT`, `TEST_DB_USER`, `TEST_DB_PASSWORD` and `TEST_DB_NAME` (defaults: `127.0.0.1`, `3306`, `mpesa_test`, `mpesa_test`, `mpesa_stk_push_test`). The test user needs permission to create the test database.
