@@ -24,9 +24,20 @@ final class Logger
 
     public static function error(string $context, ?Throwable $exception = null): void
     {
+        self::write('ERROR', $context, $exception);
+    }
+
+    public static function warning(string $context): void
+    {
+        self::write('WARNING', $context, null);
+    }
+
+    private static function write(string $level, string $context, ?Throwable $exception): void
+    {
         $line = sprintf(
-            "[%s] ERROR %s%s\n",
+            "[%s] %s %s%s\n",
             gmdate('Y-m-d\TH:i:s\Z'),
+            $level,
             self::sanitize($context),
             $exception === null ? '' : sprintf(
                 ' | %s: %s (%s:%d)',
