@@ -1,6 +1,10 @@
 Options -Indexes
 RewriteEngine On
 
+# Apache does not pass the Authorization header to PHP by default.
+RewriteCond %{HTTP:Authorization} .
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
 # Route non-file requests through the front controller.
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d

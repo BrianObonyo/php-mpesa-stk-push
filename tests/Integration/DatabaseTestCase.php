@@ -51,7 +51,7 @@ abstract class DatabaseTestCase extends TestCase
 
         // Always start from the current schema. The guard makes sure this can
         // never drop anything but a dedicated test database.
-        if (!str_ends_with($name, '_test') || preg_match('/^[A-Za-z0-9_]+$/', $name) !== 1) {
+        if (!str_ends_with($name, '_test') || preg_match('/^[A-Za-z0-9_]+$/D', $name) !== 1) {
             self::fail('TEST_DB_NAME must be alphanumeric and end with "_test".');
         }
         $pdo->exec('DROP DATABASE IF EXISTS `' . $name . '`');
@@ -68,6 +68,7 @@ abstract class DatabaseTestCase extends TestCase
         $pdo->exec('DELETE FROM callback_events');
         $pdo->exec('DELETE FROM rate_limits');
         $pdo->exec('DELETE FROM payments');
+        $pdo->exec('DELETE FROM api_clients');
         $this->repository = new PaymentRepository($pdo);
 
         // Keep test noise out of the real application log.

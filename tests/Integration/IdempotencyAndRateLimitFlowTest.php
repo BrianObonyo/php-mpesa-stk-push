@@ -159,7 +159,7 @@ final class IdempotencyAndRateLimitFlowTest extends DatabaseTestCase
 
     public function testMalformedKeyIsRejected(): void
     {
-        foreach (['short', 'has space in it', str_repeat('a', 129), "bad\nnewline-key"] as $bad) {
+        foreach (['short', 'has space in it', str_repeat('a', 129), "bad\nnewline-key", "valid-key-12345\n"] as $bad) {
             try {
                 $this->service()->initiate(['phone' => '0712345678', 'amount' => 100], $bad);
                 self::fail('Expected rejection of key');

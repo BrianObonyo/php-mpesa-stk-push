@@ -80,10 +80,13 @@ final class PaymentRepository
     }
 
     /** @return array<string, mixed>|null */
-    public function findByIdempotencyKey(string $idempotencyKey): ?array
+    public function findByIdempotencyKey(string $idempotencyKey, ?int $clientId = null): ?array
     {
-        $statement = $this->database->prepare('SELECT * FROM payments WHERE idempotency_key = :key LIMIT 1');
-        $statement->execute(['key' => $idempotencyKey]);
+        // `<=>` is NULL-safe equality, so keys are looked up per client (or among unauthenticated requests).
+        $statement = $this->database->prepare(
+            'SELECT * FROM payments WHERE idempotency_key = :key AND client_id <=> :client_id LIMIT 1',
+        );
+        $statement->execute(['key' => $idempotencyKey, 'client_id' => $clientId]);
         $payment = $statement->fetch();
 
         return $payment === false ? null : $payment;
@@ -96,15 +99,17 @@ final class PaymentRepository
         ?string $accountReference = null,
         ?string $idempotencyKey = null,
         ?string $requestFingerprint = null,
+        ?int $clientId = null,
     ): string {
         $publicId = $this->newUuid();
         $statement = $this->database->prepare(
-            'INSERT INTO payments (public_id, phone_number, amount, account_reference, status, idempotency_key, request_fingerprint)
-             VALUES (:public_id, :phone_number, :amount, :account_reference, :status, :idempotency_key, :request_fingerprint)',
+            'INSERT INTO payments (public_id, client_id, phone_number, amount, account_reference, status, idempotency_key, request_fingerprint)
+             VALUES (:public_id, :client_id, :phone_number, :amount, :account_reference, :status, :idempotency_key, :request_fingerprint)',
         );
         try {
             $statement->execute([
                 'public_id' => $publicId,
+                'client_id' => $clientId,
                 'phone_number' => $phoneNumber,
                 'amount' => number_format($amount, 2, '.', ''),
                 'account_reference' => $accountReference,

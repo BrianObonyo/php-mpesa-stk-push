@@ -98,6 +98,9 @@ jobs:
           ENV
           php bin/reconcile.php --help
           php bin/reconcile.php --dry-run
+          php bin/clients.php list
+          php bin/clients.php create "CI smoke test" | grep -E '^  mpk_[0-9a-f]{8}_[0-9a-f]{48}$'
+          php bin/clients.php revoke 1
 
   audit:
     name: Dependency audit

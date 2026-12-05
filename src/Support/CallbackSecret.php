@@ -29,7 +29,7 @@ final class CallbackSecret
         if ($secret === null) {
             return;
         }
-        if (strlen($secret) < self::MIN_LENGTH || preg_match('/^[A-Za-z0-9_-]+$/', $secret) !== 1) {
+        if (strlen($secret) < self::MIN_LENGTH || preg_match('/^[A-Za-z0-9_-]+$/D', $secret) !== 1) {
             throw new RuntimeException(
                 'DARAJA_CALLBACK_SECRET must be at least ' . self::MIN_LENGTH . ' characters of A-Z a-z 0-9 _ -.',
             );

@@ -39,8 +39,9 @@ A callback can reach the server before the checkout request ID has been saved on
 
 ## Request protection
 
+- **API authentication:** `RequestGuard` runs for every payment endpoint: per-IP rate limit, then `ApiAuthenticator` (Bearer key, SHA-256 hash compared in constant time, revoked keys rejected), then a per-client rate limit. Payments store `client_id`; `ApiClient::owns()` decides visibility, and a foreign payment answers exactly like a missing one. Failed attempts are throttled per IP in the `authfail` bucket so keys cannot be brute-forced, and valid keys are never affected by that bucket.
 - **Callback secret:** the callback route is `/api/v1/mpesa/callback/{secret}`, compared in constant time (`hash_equals`). Unauthorized callers get a plain `404`.
-- **Idempotency:** `payments.idempotency_key` is `UNIQUE`. `StkPushService` looks the key up first (replay), and if two identical requests race, the database rejects the second insert, which is then answered as a replay or `409`. A fingerprint of the normalized phone, amount and account reference detects key reuse with a different request.
+- **Idempotency:** uniqueness is enforced per client by a stored generated column `idempotency_scope` = `<client id or 0>:<key>` with a `UNIQUE` index. `StkPushService` looks the key up first (replay), and if two identical requests race, the database rejects the second insert, which is then answered as a replay or `409`. A fingerprint of the normalized phone, amount and account reference detects key reuse with a different request.
 - **Rate limiting:** `RateLimiter` keeps a fixed-window counter per hashed bucket in `rate_limits` using one atomic `INSERT ... ON DUPLICATE KEY UPDATE`. The IP limit runs before the body is parsed; the phone limit runs after validation and after the idempotency lookup, so invalid requests and replays do not use it up.
 
 ## Reconciliation

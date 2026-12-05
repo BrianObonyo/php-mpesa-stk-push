@@ -29,7 +29,7 @@ final class StkPushService
     /** @param array<string, mixed> $input
      *  @return array<string, mixed>
      */
-    public function initiate(array $input, ?string $idempotencyKey = null): array
+    public function initiate(array $input, ?string $idempotencyKey = null, ?int $clientId = null): array
     {
         $idempotencyKey = $this->validatedIdempotencyKey($idempotencyKey);
 
@@ -49,7 +49,7 @@ final class StkPushService
         //    charging again. Replays never consume the per-phone rate limit.
         $fingerprint = hash('sha256', json_encode([$phone, $amount, $accountReference], JSON_THROW_ON_ERROR));
         if ($idempotencyKey !== null && $this->repository !== null) {
-            $existing = $this->repository->findByIdempotencyKey($idempotencyKey);
+            $existing = $this->repository->findByIdempotencyKey($idempotencyKey, $clientId);
             if ($existing !== null) {
                 return $this->replay($existing, $fingerprint);
             }
@@ -65,10 +65,11 @@ final class StkPushService
                 $accountReference,
                 $idempotencyKey,
                 $fingerprint,
+                $clientId,
             );
         } catch (DuplicateIdempotencyKeyException $exception) {
             // A concurrent request with the same key won the insert.
-            $existing = $this->repository->findByIdempotencyKey((string) $idempotencyKey);
+            $existing = $this->repository->findByIdempotencyKey((string) $idempotencyKey, $clientId);
             if ($existing === null) {
                 throw $exception;
             }
@@ -143,7 +144,7 @@ final class StkPushService
 
             return null;
         }
-        if (preg_match('/^[A-Za-z0-9_.:-]{8,128}$/', $key) !== 1) {
+        if (preg_match('/^[A-Za-z0-9_.:-]{8,128}$/D', $key) !== 1) {
             throw new InvalidArgumentException(
                 'Idempotency-Key must be 8-128 characters: letters, digits, and _ . : - only.',
             );
@@ -238,7 +239,7 @@ final class StkPushService
         } elseif (str_starts_with($phone, '7') || str_starts_with($phone, '1')) {
             $phone = '254' . $phone;
         }
-        if (!preg_match('/^254(7|1)\d{8}$/', $phone)) {
+        if (!preg_match('/^254(7|1)\d{8}$/D', $phone)) {
             throw new InvalidArgumentException('A valid Kenyan phone number is required.');
         }
         return $phone;

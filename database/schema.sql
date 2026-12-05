@@ -4,9 +4,21 @@ CREATE DATABASE IF NOT EXISTS mpesa_stk_push
 
 USE mpesa_stk_push;
 
+CREATE TABLE IF NOT EXISTS api_clients (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    key_prefix CHAR(8) NOT NULL UNIQUE,
+    key_hash CHAR(64) NOT NULL,
+    status ENUM('active', 'revoked') NOT NULL DEFAULT 'active',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    revoked_at TIMESTAMP NULL,
+    last_used_at TIMESTAMP NULL
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS payments (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     public_id CHAR(36) NOT NULL UNIQUE,
+    client_id BIGINT UNSIGNED NULL,
     merchant_request_id VARCHAR(100) NULL,
     checkout_request_id VARCHAR(100) NULL UNIQUE,
     phone_number VARCHAR(20) NOT NULL,
@@ -18,10 +30,16 @@ CREATE TABLE IF NOT EXISTS payments (
     result_description VARCHAR(255) NULL,
     status ENUM('pending', 'processing', 'successful', 'failed', 'cancelled', 'expired')
         NOT NULL DEFAULT 'pending',
-    idempotency_key VARCHAR(128) NULL UNIQUE,
+    idempotency_key VARCHAR(128) NULL,
     request_fingerprint CHAR(64) NULL,
+    -- An idempotency key is unique per client (client 0 = no authentication).
+    idempotency_scope VARCHAR(170) GENERATED ALWAYS AS (
+        IF(idempotency_key IS NULL, NULL, CONCAT(IFNULL(client_id, 0), ':', idempotency_key))
+    ) STORED,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE INDEX uq_payments_idempotency_scope (idempotency_scope),
+    INDEX idx_payments_client (client_id),
     INDEX idx_payments_phone (phone_number),
     INDEX idx_payments_status_created (status, created_at)
 ) ENGINE=InnoDB;

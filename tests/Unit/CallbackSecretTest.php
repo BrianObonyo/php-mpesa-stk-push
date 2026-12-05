@@ -45,7 +45,7 @@ final class CallbackSecretTest extends TestCase
 
     public function testRejectsWeakOrUnsafeSecrets(): void
     {
-        foreach (['short', str_repeat('a', 23), str_repeat('a', 23) . '/', str_repeat('a', 20) . ' b!?'] as $weak) {
+        foreach (['short', str_repeat('a', 23), str_repeat('a', 23) . '/', str_repeat('a', 20) . ' b!?', str_repeat('a', 30) . "\n"] as $weak) {
             $_ENV['DARAJA_CALLBACK_SECRET'] = $weak;
             try {
                 CallbackSecret::assertValid();
