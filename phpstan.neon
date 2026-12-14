@@ -3,5 +3,4 @@ parameters:
     paths:
         - src
         - public
-        - bin
     tmpDir: .phpstan-cache

@@ -3,7 +3,6 @@
 $finder = PhpCsFixer\Finder::create()
     ->in(__DIR__ . '/src')
     ->in(__DIR__ . '/public')
-    ->in(__DIR__ . '/bin')
     ->in(__DIR__ . '/tests');
 
 return (new PhpCsFixer\Config())

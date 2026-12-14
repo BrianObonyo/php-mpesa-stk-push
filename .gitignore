@@ -5,7 +5,6 @@
 /.phpstan-cache/
 /var/log/*
 !/var/log/.gitkeep
-/var/*.lock
 .DS_Store
 .idea/
 .vscode/

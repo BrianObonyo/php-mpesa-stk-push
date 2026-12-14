@@ -6,16 +6,10 @@ namespace App\Support;
 
 final class JsonResponse
 {
-    /**
-     * @param array<string, mixed> $payload
-     * @param array<string, string> $headers extra response headers
-     */
-    public static function send(array $payload, int $statusCode = 200, array $headers = []): void
+    /** @param array<string, mixed> $payload */
+    public static function send(array $payload, int $statusCode = 200): void
     {
         http_response_code($statusCode);
-        foreach ($headers as $name => $value) {
-            header($name . ': ' . $value);
-        }
         header('Content-Type: application/json; charset=utf-8');
         header('Cache-Control: no-store');
 
